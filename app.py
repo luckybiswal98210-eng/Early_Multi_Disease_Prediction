@@ -12,8 +12,6 @@ import io
 import base64
 import clinical_vision
 import db_manager
-import importlib
-importlib.reload(db_manager)
 
 # -------------------------------------------------------------
 # PAGE CONFIGURATION & METADATA
@@ -578,6 +576,8 @@ if curr_user["role"] == "admin":
         st.rerun()
 
     st.sidebar.caption(f"💾 Storage: **{db_manager.get_database_status()}**")
+    if not db_manager.USE_MONGO:
+        st.sidebar.caption(f"ℹ️ {db_manager.get_database_details()}")
     st.sidebar.markdown("---")
 
     admin_nav_options = [
@@ -607,6 +607,8 @@ else:
         st.rerun()
 
     st.sidebar.caption(f"💾 Storage: **{db_manager.get_database_status()}**")
+    if not db_manager.USE_MONGO:
+        st.sidebar.caption(f"ℹ️ {db_manager.get_database_details()}")
     st.sidebar.markdown("---")
 
     patient_nav_options = [
@@ -1171,25 +1173,32 @@ Thank you for describing your symptoms: *"{user_input}"*.
 
         with p_col2:
             st.markdown("##### 2. Prescription Extraction & Clinical AI Analysis")
+            extracted_text = ""
             if presc_img is not None:
                 render_image(presc_img, caption=f"Analyzed Document: {presc_filename}")
-
                 with st.spinner("Extracting text and identifying pharmaceutical entities..."):
                     extracted_text, method = clinical_vision.extract_text_from_image(presc_img, presc_filename)
+                st.markdown(f"**Extraction Method:** {method}")
+                if not extracted_text:
+                    st.warning("⚠️ OCR could not automatically read clear text from this image (common with faint handwriting or cropped screenshots). Type or paste the medicine names below to analyze.")
+            else:
+                st.info("👈 Upload a prescription image on the left, pick a sample, or type/paste medicine names directly below.")
 
-                st.markdown(f"**Extracted Text via {method}:**")
-                presc_text_input = st.text_area(
-                    "Review / Edit Prescription Text:",
-                    value=extracted_text,
-                    height=140,
-                    help="You can edit or type additional notes from the prescription if handwriting is faint."
-                )
+            presc_text_input = st.text_area(
+                "Review / Edit / Type Prescription Text:",
+                value=extracted_text,
+                height=140,
+                placeholder="Example: Tab. Metformin 500mg, Glimepiride 2mg (or Telmisartan, Atorvastatin, Torsemide, Syndopa)...",
+                help="You can edit OCR text or type medicine names directly if handwriting is faint.",
+                key=f"rx_text_area_{presc_filename or 'manual'}"
+            )
 
-                if presc_text_input.strip():
-                    analysis = clinical_vision.parse_and_understand_prescription(presc_text_input)
+            if presc_text_input.strip():
+                analysis = clinical_vision.parse_and_understand_prescription(presc_text_input)
 
-                    if analysis["status"] == "success":
-                        # Auto-save prescription document to database for Admin oversight
+                if analysis["status"] == "success":
+                    # Auto-save prescription document to database for Admin oversight
+                    if presc_img is not None:
                         try:
                             rx_b64 = db_manager.pil_to_base64(presc_img)
                             rx_summary = f"{analysis['disease_name']} ({analysis['confidence']}% match). Meds: {', '.join(analysis.get('matched_drugs', []))}"
@@ -1205,48 +1214,46 @@ Thank you for describing your symptoms: *"{user_input}"*.
                         except Exception:
                             pass
 
-                        st.markdown(f"""
-                        <div class="result-box-healthy">
-                            <h3 style="color: #064e3b !important; margin-top:0;">🎯 Identified Condition: {analysis['icon']} {analysis['disease_name']}</h3>
-                            <p style="color: #064e3b !important; font-size: 1.05rem; margin-bottom: 8px;"><b>Clinical Match Confidence: {analysis['confidence']}%</b></p>
-                            <p style="color: #064e3b !important;">This prescription corresponds directly to the <b>{analysis['disease_name']}</b> clinical care domain.</p>
-                        </div>
-                        """, unsafe_allow_html=True)
+                    st.markdown(f"""
+                    <div class="result-box-healthy">
+                        <h3 style="color: #064e3b !important; margin-top:0;">🎯 Identified Condition: {analysis['icon']} {analysis['disease_name']}</h3>
+                        <p style="color: #064e3b !important; font-size: 1.05rem; margin-bottom: 8px;"><b>Clinical Match Confidence: {analysis['confidence']}%</b></p>
+                        <p style="color: #064e3b !important;">This prescription corresponds directly to the <b>{analysis['disease_name']}</b> clinical care domain.</p>
+                    </div>
+                    """, unsafe_allow_html=True)
 
-                        st.markdown("#### 💊 Identified Medications & Mechanisms of Action:")
-                        if analysis["drug_mechanisms"]:
-                            for drug, mech in analysis["drug_mechanisms"].items():
-                                st.markdown(f"- **{drug.capitalize()}:** {mech}")
-                        else:
-                            st.write("Medications detected:", ", ".join(analysis["matched_drugs"]))
+                    st.markdown("#### 💊 Identified Medications & Mechanisms of Action:")
+                    if analysis["drug_mechanisms"]:
+                        for drug, mech in analysis["drug_mechanisms"].items():
+                            st.markdown(f"- **{drug.capitalize()}:** {mech}")
+                    elif analysis["matched_drugs"]:
+                        st.write("Medications detected:", ", ".join([d.capitalize() for d in analysis["matched_drugs"]]))
 
-                        if analysis["matched_diagnoses"]:
-                            st.markdown("#### 📋 Diagnostic Markers Mentioned:")
-                            for diag in analysis["matched_diagnoses"]:
-                                st.markdown(f"- `{diag.upper()}`")
+                    if analysis["matched_diagnoses"]:
+                        st.markdown("#### 📋 Diagnostic Markers Mentioned:")
+                        for diag in analysis["matched_diagnoses"]:
+                            st.markdown(f"- `{diag.upper()}`")
 
-                        st.markdown("#### 🌿 Clinical & Dietary Guidance:")
-                        st.info(analysis["clinical_advice"])
+                    st.markdown("#### 🌿 Clinical & Dietary Guidance:")
+                    st.info(analysis["clinical_advice"])
 
-                        st.markdown("#### 🚀 Recommended Action:")
-                        st.success(f"To obtain precise machine-learning risk probabilities, proceed to the **{analysis['target_module']}** module in the sidebar!")
+                    st.markdown("#### 🚀 Recommended Action:")
+                    st.success(f"To obtain precise machine-learning risk probabilities, proceed to the **{analysis['target_module']}** module in the sidebar!")
 
-                    else:
-                        st.warning("⚠️ No specific prescription medications matching our 4 core domains were detected. Please verify or type the medication names into the text box above.")
-
-            else:
-                st.info("👈 Please upload a prescription document above or pick one of the sample prescriptions to start analysis.")
+                else:
+                    st.warning("⚠️ No specific prescription medications matching our 4 core domains were detected in the extracted text. Please type at least one medicine name or lab term (e.g., *Metformin, Telmisartan, Torsemide, Syndopa, Creatinine, ECG, HbA1c*) above.")
 
     # -------------------------------------------------------------
     # SUB-TAB 3: CLINICAL IMAGE & TEST STRIP TRIAGING
     # -------------------------------------------------------------
     with tab_img:
         st.markdown("#### 📷 Clinical Image & Test Strip Triaging")
-        st.write("Upload a diagnostic photo (e.g. glucometer reading, ECG strip, pedal edema swelling, or handwriting spiral test). The AI inspects visual patterns and asks symptom questions to identify which of the 4 conditions it belongs to.")
+        st.write("Upload a diagnostic photo (e.g. glucometer reading, ECG strip, pedal edema swelling, or handwriting spiral test). The AI inspects OCR text and visual patterns and asks symptom questions to identify which of the 4 conditions it belongs to.")
 
         img_col1, img_col2 = st.columns([1, 1.2])
         target_pil_img = None
         img_source_label = ""
+        img_filename = ""
 
         with img_col1:
             st.markdown("##### 1. Upload or Select Clinical Image")
@@ -1276,19 +1283,24 @@ Thank you for describing your symptoms: *"{user_input}"*.
             if uploaded_img_file is not None:
                 target_pil_img = Image.open(uploaded_img_file)
                 img_source_label = "Uploaded Patient Photo"
+                img_filename = uploaded_img_file.name
             elif sample_img_choice != "(None - Use Uploaded Photo Above)":
                 if "Kidney" in sample_img_choice:
                     img_path = os.path.join("datasets", "image_samples", "edema_kidney_sample.png")
                     img_source_label = "Pedal Edema (Kidney Sign)"
+                    img_filename = "edema_kidney_sample.png"
                 elif "Cardiovascular" in sample_img_choice:
                     img_path = os.path.join("datasets", "image_samples", "ecg_heart_sample.png")
                     img_source_label = "ECG Strip (Heart Sign)"
+                    img_filename = "ecg_heart_sample.png"
                 elif "Diabetes" in sample_img_choice:
                     img_path = os.path.join("datasets", "image_samples", "glucometer_diabetes_sample.png")
                     img_source_label = "Glucometer (Diabetes Sign)"
+                    img_filename = "glucometer_diabetes_sample.png"
                 else:
                     img_path = os.path.join("datasets", "image_samples", "spiral_parkinsons_sample.png")
                     img_source_label = "Spiral Test (Parkinson's Sign)"
+                    img_filename = "spiral_parkinsons_sample.png"
 
                 if os.path.exists(img_path):
                     target_pil_img = Image.open(img_path)
@@ -1296,85 +1308,79 @@ Thank you for describing your symptoms: *"{user_input}"*.
         with img_col2:
             st.markdown("##### 2. Visual AI Inspection & Triaging")
             if target_pil_img is not None:
-                render_image(target_pil_img, caption=f"Analyzed Image: {img_source_label}")
+                render_image(target_pil_img, caption=f"Analyzed Image: {img_filename or img_source_label}")
 
-                np_img = np.array(target_pil_img.convert("RGB"))
-                mean_r = np.mean(np_img[:, :, 0])
-                mean_g = np.mean(np_img[:, :, 1])
-                mean_b = np.mean(np_img[:, :, 2])
-                brightness = np.mean(np_img)
+                triage_res = clinical_vision.classify_clinical_image(
+                    target_pil_img,
+                    source_label=img_source_label,
+                    filename=img_filename
+                )
 
-                if "Glucometer" in img_source_label or (mean_b > mean_r and mean_b > 90 and brightness < 140):
-                    suspected_disease = "Diabetes Mellitus"
-                    disease_icon = "🩸"
-                    confidence = 94
-                    findings = "Digital display indicating hyperglycemia (blood glucose > 200 mg/dL). Optical characteristics indicate glucose meter reading."
-                    q1 = "Have you experienced increased thirst (polydipsia) or hunger recently?"
-                    q2 = "Do you wake up multiple times at night to urinate?"
-                    q3 = "Have you felt unexplained fatigue or blurred vision?"
-                    next_mod = "🩸 Diabetes Mellitus Diagnostic"
-                elif "ECG" in img_source_label or (brightness > 230 and (mean_r - mean_b) > 10):
-                    suspected_disease = "Cardiovascular / Heart Disease"
-                    disease_icon = "❤️"
-                    confidence = 91
-                    findings = "Grid pattern and wave morphology consistent with electrocardiogram (ECG) rhythm strip. Notable ST segment variation detected."
-                    q1 = "Do you experience chest tightness, heaviness, or pain upon exertion?"
-                    q2 = "Have you noticed shortness of breath when walking or climbing stairs?"
-                    q3 = "Do you have a history of high blood pressure (>130/80 mm Hg)?"
-                    next_mod = "❤️ Cardiovascular (Heart Disease)"
-                elif "Pedal" in img_source_label or "Edema" in img_source_label or (mean_r > 160 and mean_g > 120 and mean_b > 100):
-                    suspected_disease = "Chronic Kidney Disease (CKD)"
-                    disease_icon = "🫘"
-                    confidence = 89
-                    findings = "Cutaneous tissue showing fluid retention and bilateral pedal pitting edema, characteristic of reduced renal glomerular filtration."
-                    q1 = "Does the swelling in your feet leave an indentation when pressed with a finger?"
-                    q2 = "Have you noticed frothy or bubbly appearance in your urine?"
-                    q3 = "Do you feel persistent morning puffiness around your eyes or face?"
-                    next_mod = "🫘 Chronic Kidney Disease (CKD)"
-                else:
-                    suspected_disease = "Parkinson's Disease (Neuro-Motor)"
-                    disease_icon = "🎙️"
-                    confidence = 88
-                    findings = "Archimedean spiral pen trajectory showing micro-tremors, pen pressure irregularities, and spatial hesitation typical of dysgraphia."
-                    q1 = "Do you notice involuntary shaking or trembling in your hands when resting?"
-                    q2 = "Has your handwriting become noticeably smaller (micrographia) or cramped?"
-                    q3 = "Do you feel muscle stiffness or slowness when initiating movements?"
-                    next_mod = "🎙️ Parkinson's Disease (Voice Screening)"
+                if triage_res.get("ocr_snippet"):
+                    st.caption(f"📝 **Detected Image Text:** `{triage_res['ocr_snippet']}`")
 
-                st.markdown(f"**Visual Finding:** {findings}")
-                st.markdown("---")
-                st.markdown("##### 3. Clinical Verification Questions:")
-                st.write("Please answer the following targeted questions to refine the triage:")
-                ans1 = st.checkbox(f"1. {q1}", key="sym_q1")
-                ans2 = st.checkbox(f"2. {q2}", key="sym_q2")
-                ans3 = st.checkbox(f"3. {q3}", key="sym_q3")
-
-                yes_count = sum([ans1, ans2, ans3])
-                final_confidence = min(98, confidence + (yes_count * 3) - ((3 - yes_count) * 2))
-
-                st.markdown(f"""
-                <div class="result-box-warning">
-                    <h3 style="color: #78350f !important; margin-top:0;">🎯 Primary Disease Identified: {disease_icon} {suspected_disease}</h3>
-                    <p style="color: #78350f !important; font-size: 1.05rem; margin-bottom: 8px;"><b>Diagnostic Match Confidence: {final_confidence}%</b></p>
-                    <p style="color: #78350f !important; margin-bottom: 8px;">Visual biomarkers combined with your symptom responses strongly correlate with <b>{suspected_disease}</b>.</p>
-                    <p style="color: #78350f !important;"><b>Next Step:</b> Proceed to the <b>{next_mod}</b> module in the left sidebar to run the full machine learning risk assessment!</p>
-                </div>
-                """, unsafe_allow_html=True)
-
-                # Auto-save clinical image analysis to database for Admin inspection
-                try:
-                    photo_b64 = db_manager.pil_to_base64(target_pil_img)
-                    db_manager.save_clinical_upload(
-                        user_id=curr_user["user_id"],
-                        user_name=curr_user["name"],
-                        user_email=curr_user["email"],
-                        upload_type="Clinical Symptom Photo",
-                        file_name=img_source_label,
-                        image_b64=photo_b64,
-                        findings=f"{suspected_disease} ({final_confidence}% confidence). {findings}"
+                if triage_res["status"] == "uncertain":
+                    st.warning(f"⚠️ {triage_res['message']}")
+                    manual_type = st.selectbox(
+                        "Optionally select what this photo shows to run symptom triage:",
+                        [
+                            "(Select Scan / Symptom Photo Type)",
+                            "🩸 Glucometer / Blood Sugar Report (Diabetes)",
+                            "❤️ ECG Strip / Cardiac Report (Heart)",
+                            "🫘 Pedal Edema / Kidney Report (CKD)",
+                            "🎙️ Spiral Handwriting / Tremor Test (Parkinson's)"
+                        ],
+                        key="manual_img_override"
                     )
-                except Exception:
-                    pass
+                    if manual_type != "(Select Scan / Symptom Photo Type)":
+                        triage_res = clinical_vision.classify_clinical_image(
+                            target_pil_img,
+                            source_label=manual_type,
+                            filename=""
+                        )
+
+                if triage_res["status"] == "success":
+                    suspected_disease = triage_res["suspected_disease"]
+                    disease_icon = triage_res["disease_icon"]
+                    confidence = triage_res["confidence"]
+                    findings = triage_res["findings"]
+                    q1, q2, q3 = triage_res["q1"], triage_res["q2"], triage_res["q3"]
+                    next_mod = triage_res["next_mod"]
+
+                    st.markdown(f"**Visual Finding:** {findings}")
+                    st.markdown("---")
+                    st.markdown("##### 3. Clinical Verification Questions:")
+                    st.write("Please answer the following targeted questions to refine the triage:")
+                    ans1 = st.checkbox(f"1. {q1}", key="sym_q1")
+                    ans2 = st.checkbox(f"2. {q2}", key="sym_q2")
+                    ans3 = st.checkbox(f"3. {q3}", key="sym_q3")
+
+                    yes_count = sum([ans1, ans2, ans3])
+                    final_confidence = min(98, confidence + (yes_count * 3) - ((3 - yes_count) * 2))
+
+                    st.markdown(f"""
+                    <div class="result-box-warning">
+                        <h3 style="color: #78350f !important; margin-top:0;">🎯 Primary Disease Identified: {disease_icon} {suspected_disease}</h3>
+                        <p style="color: #78350f !important; font-size: 1.05rem; margin-bottom: 8px;"><b>Diagnostic Match Confidence: {final_confidence}%</b></p>
+                        <p style="color: #78350f !important; margin-bottom: 8px;">Visual biomarkers combined with your symptom responses strongly correlate with <b>{suspected_disease}</b>.</p>
+                        <p style="color: #78350f !important;"><b>Next Step:</b> Proceed to the <b>{next_mod}</b> module in the left sidebar to run the full machine learning risk assessment!</p>
+                    </div>
+                    """, unsafe_allow_html=True)
+
+                    # Auto-save clinical image analysis to database for Admin inspection
+                    try:
+                        photo_b64 = db_manager.pil_to_base64(target_pil_img)
+                        db_manager.save_clinical_upload(
+                            user_id=curr_user["user_id"],
+                            user_name=curr_user["name"],
+                            user_email=curr_user["email"],
+                            upload_type="Clinical Symptom Photo",
+                            file_name=img_filename or img_source_label,
+                            image_b64=photo_b64,
+                            findings=f"{suspected_disease} ({final_confidence}% confidence). {findings}"
+                        )
+                    except Exception:
+                        pass
 
             else:
                 st.info("👈 Please upload an image or choose one of the pre-loaded clinical samples to begin visual disease identification.")
@@ -1434,29 +1440,8 @@ elif menu_selection == "🎙️ Parkinson's Disease (Voice Screening)":
             help="Upload a 3 to 5 second audio clip of the patient phonating a sustained vowel 'AH'."
         )
 
-        st.markdown("<p style='text-align: center; color: #64748b; font-size: 0.85rem; margin: 10px 0;'>— OR QUICK-TEST WITH CALIBRATED BENCHMARK AUDIO SAMPLES —</p>", unsafe_allow_html=True)
-
-        sample_btn_col1, sample_btn_col2 = st.columns(2)
         target_audio_path = None
         target_audio_name = ""
-
-        with sample_btn_col1:
-            st.caption("🟢 Healthy Control Sample")
-            h_sample_path = os.path.join("datasets", "audio_samples", "sample_healthy_vowel.wav")
-            if os.path.exists(h_sample_path):
-                with open(h_sample_path, "rb") as f:
-                    st.audio(f.read(), format="audio/wav")
-                if st.button("Use Healthy Sample", use_container_width=True, key="btn_use_healthy"):
-                    st.session_state.chosen_sample = ("healthy", h_sample_path)
-
-        with sample_btn_col2:
-            st.caption("🔴 Dysarthria / Tremor Sample")
-            t_sample_path = os.path.join("datasets", "audio_samples", "sample_tremor_vowel.wav")
-            if os.path.exists(t_sample_path):
-                with open(t_sample_path, "rb") as f:
-                    st.audio(f.read(), format="audio/wav")
-                if st.button("Use Tremor Sample", use_container_width=True, key="btn_use_tremor"):
-                    st.session_state.chosen_sample = ("tremor", t_sample_path)
 
         # Determine which audio to process
         if uploaded_audio_file is not None:
@@ -1467,17 +1452,13 @@ elif menu_selection == "🎙️ Parkinson's Disease (Voice Screening)":
             temp_audio.close()
             target_audio_path = temp_audio.name
             target_audio_name = uploaded_audio_file.name
-        elif "chosen_sample" in st.session_state:
-            target_audio_name = f"{st.session_state.chosen_sample[0].capitalize()} Demo Sample"
-            target_audio_path = st.session_state.chosen_sample[1]
-            st.info(f"Selected: **{target_audio_name}**")
 
         st.markdown("<br>", unsafe_allow_html=True)
         analyze_btn = st.button("🚀 Run Parkinson's Acoustic Analysis", type="primary", use_container_width=True)
 
         if analyze_btn:
             if target_audio_path is None:
-                st.warning("⚠️ Please upload an audio file or select one of the demo samples above before analyzing.")
+                st.warning("⚠️ Please upload a voice audio file before running the analysis.")
             else:
                 with st.spinner("Extracting 20 MFCCs, Spectral Centroid, ZCR, and RMS energy..."):
                     try:
@@ -1863,22 +1844,22 @@ Academic Framework: Semester 5 Engineering Design Project
 
 1. NEUROLOGICAL (PARKINSON'S):
    - Status: {res['parkinsons']['status'] if res['parkinsons'] else 'Not Evaluated'}
-   - Risk Probability: {res['parkinsons']['probability']:.1f}% if res['parkinsons'] else 'N/A'
+   - Risk Probability: {f"{res['parkinsons']['probability']:.1f}%" if res['parkinsons'] else 'N/A'}
    - Vitals: {res['parkinsons']['vitals'] if res['parkinsons'] else 'N/A'}
 
 2. CARDIOVASCULAR (HEART DISEASE):
    - Status: {res['heart']['status'] if res['heart'] else 'Not Evaluated'}
-   - Risk Probability: {res['heart']['probability']:.1f}% if res['heart'] else 'N/A'
+   - Risk Probability: {f"{res['heart']['probability']:.1f}%" if res['heart'] else 'N/A'}
    - Vitals: {res['heart']['vitals'] if res['heart'] else 'N/A'}
 
 3. METABOLIC (DIABETES MELLITUS):
    - Status: {res['diabetes']['status'] if res['diabetes'] else 'Not Evaluated'}
-   - Risk Probability: {res['diabetes']['probability']:.1f}% if res['diabetes'] else 'N/A'
+   - Risk Probability: {f"{res['diabetes']['probability']:.1f}%" if res['diabetes'] else 'N/A'}
    - Vitals: {res['diabetes']['vitals'] if res['diabetes'] else 'N/A'}
 
 4. RENAL (CHRONIC KIDNEY DISEASE):
    - Status: {res['kidney']['status'] if res['kidney'] else 'Not Evaluated'}
-   - Risk Probability: {res['kidney']['probability']:.1f}% if res['kidney'] else 'N/A'
+   - Risk Probability: {f"{res['kidney']['probability']:.1f}%" if res['kidney'] else 'N/A'}
    - Vitals: {res['kidney']['vitals'] if res['kidney'] else 'N/A'}
 
 CLINICAL DISCLAIMER:

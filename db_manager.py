@@ -8,12 +8,21 @@ import pandas as pd
 
 # Check for MongoDB URI in environment variables or Streamlit secrets
 MONGO_URI = os.environ.get("MONGO_URI") or os.environ.get("MONGODB_URI")
+MONGO_STATUS_REASON = ""
 try:
     import streamlit as st
-    if not MONGO_URI and hasattr(st, "secrets") and "MONGO_URI" in st.secrets:
-        MONGO_URI = st.secrets["MONGO_URI"]
+    if not MONGO_URI and hasattr(st, "secrets"):
+        if "MONGO_URI" in st.secrets:
+            MONGO_URI = st.secrets["MONGO_URI"]
+        elif "MONGODB_URI" in st.secrets:
+            MONGO_URI = st.secrets["MONGODB_URI"]
+        elif "mongo" in st.secrets and "uri" in st.secrets["mongo"]:
+            MONGO_URI = st.secrets["mongo"]["uri"]
 except Exception:
     pass
+
+if MONGO_URI:
+    MONGO_URI = str(MONGO_URI).strip().strip('"').strip("'")
 
 USE_MONGO = False
 mongo_client = None
@@ -32,10 +41,14 @@ if MONGO_URI:
         mongo_client.admin.command('ping')
         mongo_db = mongo_client["healthcare_cdss_db"]
         USE_MONGO = True
+        MONGO_STATUS_REASON = "Connected to MongoDB Atlas (healthcare_cdss_db)"
         print("✅ Connected to MongoDB Atlas Cloud Database")
     except Exception as e:
+        MONGO_STATUS_REASON = f"Atlas connection failed ({type(e).__name__}) — check Atlas Network Access 0.0.0.0/0"
         print(f"⚠️ MongoDB connection failed: {e}. Falling back to persistent SQLite.")
         USE_MONGO = False
+else:
+    MONGO_STATUS_REASON = "MONGO_URI not set in Streamlit Secrets or environment"
 
 # Local SQLite fallback file
 SQLITE_DB_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "healthcare_records.db")
@@ -671,6 +684,9 @@ def update_patient_complaint(complaint_id, status: str, admin_notes: str = ""):
 
 def get_database_status():
     return "MongoDB Atlas Cloud Active" if USE_MONGO else "Local SQLite Persistent Mode"
+
+def get_database_details():
+    return MONGO_STATUS_REASON
 
 # Run initialization
 init_db()
